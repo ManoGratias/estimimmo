@@ -26,6 +26,10 @@ quantile_bas  = 0.01   # prix au m² : on écarte le 1 % le plus bas…
 quantile_haut = 0.99   # …et le 1 % le plus haut, par département et type de bien
 # Les quantiles sont calculés sur la période d'entraînement seulement (avant debut_test).
 
+[caracteristiques]
+fenetre_voisinage = "365D"   # prix médian au m² des ventes des 12 mois PRÉCÉDENTS (jour même exclu)
+min_ventes_commune = 5       # en dessous, on prend la médiane du département
+
 [modele]
 graine     = 42
 debut_test = "2025-07-01"   # test final = le semestre le plus récent (juil.-déc. 2025)
