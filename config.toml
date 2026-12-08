@@ -1,0 +1,25 @@
+# EstimImmo — configuration unique du projet.
+# Aucun chemin ni paramètre en dur dans le code : tout se règle ici.
+
+[donnees]
+# Fichiers DVF géolocalisés (Etalab) : un CSV compressé par année et par département.
+url_modele   = "https://files.data.gouv.fr/geo-dvf/latest/csv/{annee}/departements/{departement}.csv.gz"
+departements = ["38", "73", "26"]   # Isère, Savoie, Drôme (éviter 57, 67, 68 : non couverts)
+annees       = [2023, 2024, 2025]
+
+[chemins]
+brut       = "data/raw"         # fichiers téléchargés, jamais modifiés
+interim    = "data/interim"     # Parquet partitionné par année et département
+traite     = "data/processed"   # données nettoyées, prêtes pour le modèle
+modeles    = "models"
+rapports   = "reports"
+journaux   = "logs"
+
+[telechargement]
+essais  = 4       # nombre d'essais en cas d'erreur réseau
+attente = 1.0     # première attente en secondes, doublée à chaque échec
+timeout = 60      # secondes avant d'abandonner une requête
+
+[modele]
+graine     = 42
+debut_test = "2025-07-01"   # test final = le semestre le plus récent (juil.-déc. 2025)

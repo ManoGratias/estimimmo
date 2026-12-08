@@ -1,0 +1,15 @@
+# Données et modèles : jamais dans le dépôt, tout se régénère (exigence du sujet)
+data/
+models/
+reports/
+logs/
+
+# Environnement Python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+
+# Éditeur
+.vscode/
