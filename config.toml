@@ -20,6 +20,12 @@ essais  = 4       # nombre d'essais en cas d'erreur réseau
 attente = 1.0     # première attente en secondes, doublée à chaque échec
 timeout = 60      # secondes avant d'abandonner une requête
 
+[nettoyage]
+surface_min   = 9      # m² : surface minimale légale d'un logement
+quantile_bas  = 0.01   # prix au m² : on écarte le 1 % le plus bas…
+quantile_haut = 0.99   # …et le 1 % le plus haut, par département et type de bien
+# Les quantiles sont calculés sur la période d'entraînement seulement (avant debut_test).
+
 [modele]
 graine     = 42
 debut_test = "2025-07-01"   # test final = le semestre le plus récent (juil.-déc. 2025)
