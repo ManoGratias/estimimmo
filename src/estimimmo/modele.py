@@ -7,9 +7,17 @@ import logging
 import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, RegressorMixin
+from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
+from sklearn.ensemble import HistGradientBoostingRegressor
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import Ridge
 from sklearn.model_selection import TimeSeriesSplit
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from estimimmo.caracteristiques import CARACTERISTIQUES, CIBLE, construire_caracteristiques
+from estimimmo.caracteristiques import (
+    CARACTERISTIQUES, CATEGORIELLES, CIBLE, NUMERIQUES, construire_caracteristiques,
+)
 from estimimmo.config import charger_config
 
 log = logging.getLogger(__name__)
@@ -49,6 +57,74 @@ class ReferenceNaive(BaseEstimator, RegressorMixin):
             .fillna(self.global_)
         )
         return (prix_m2 * X["surface_reelle_bati"]).to_numpy()
+
+
+# ---------------------------------------------------------------- les deux vrais modèles
+
+def avec_log(modele):
+    """Le modèle apprend log(prix) ; ses prédictions sont remises en euros par exp."""
+    return TransformedTargetRegressor(regressor=modele, func=np.log, inverse_func=np.exp)
+
+
+def modele_lineaire(log=True):
+    """Ridge dans un Pipeline : toute la préparation est apprise sur l'entraînement seul."""
+    preparation = ColumnTransformer([
+        ("num", make_pipeline(SimpleImputer(strategy="median"), StandardScaler()), NUMERIQUES),
+        ("cat", OneHotEncoder(handle_unknown="ignore"), CATEGORIELLES),
+    ])  # les autres colonnes (dont code_commune) sont ignorées
+    modele = make_pipeline(preparation, Ridge(alpha=1.0))
+    return avec_log(modele) if log else modele
+
+
+def modele_boosting(graine, log=True):
+    """Gradient boosting dans un Pipeline. Il gère seul les manquants et les échelles."""
+    preparation = ColumnTransformer([
+        ("num", "passthrough", NUMERIQUES),
+        ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), CATEGORIELLES),
+    ])
+    modele = make_pipeline(preparation, HistGradientBoostingRegressor(random_state=graine))
+    return avec_log(modele) if log else modele
+
+
+def modele_retenu(graine):
+    """Le modèle choisi en validation croisée : gradient boosting sur log(prix).
+
+    Choix fait le 09/12/2026 : meilleure erreur médiane (34 340 €) et meilleur MAPE (28.9 %).
+    """
+    return modele_boosting(graine, log=True)
+
+
+def evaluer_final(modele, entrainement, test):
+    """Évaluation finale : entraîne sur TOUT l'entraînement, mesure UNE fois sur le test.
+
+    Renvoie (métriques globales, métriques par département, métriques par type de bien).
+    """
+    modele.fit(entrainement[CARACTERISTIQUES], entrainement[CIBLE])
+    estime = pd.Series(modele.predict(test[CARACTERISTIQUES]), index=test.index)
+    globales = metriques(test[CIBLE], estime)
+
+    def par_groupe(colonne):
+        return pd.DataFrame({
+            valeur: {"ventes": len(g), **metriques(g[CIBLE], estime[g.index])}
+            for valeur, g in test.groupby(colonne)
+        }).T
+
+    return globales, par_groupe("code_departement"), par_groupe("type_local")
+
+
+def resumer(scores):
+    """Moyenne et écart-type des métriques sur les plis."""
+    valeurs = scores.drop(columns=["pli", "validation"])
+    return pd.concat([valeurs.mean().add_suffix("_moy"), valeurs.std().add_suffix("_ecart")])
+
+
+def comparer(modeles, entrainement, n_plis=5):
+    """Évalue chaque modèle sur les MÊMES plis temporels. Une ligne par modèle."""
+    lignes = {}
+    for nom, modele in modeles.items():
+        lignes[nom] = resumer(valider_temporel(modele, entrainement, n_plis))
+        log.info("%s : erreur médiane %.0f €", nom, lignes[nom]["erreur_mediane_eur_moy"])
+    return pd.DataFrame(lignes).T
 
 
 # ---------------------------------------------------------------- métriques du sujet
@@ -92,10 +168,32 @@ if __name__ == "__main__":
              f"{entrainement.date_mutation.max():%Y-%m-%d}", len(test),
              f"{test.date_mutation.min():%Y-%m-%d}", f"{test.date_mutation.max():%Y-%m-%d}")
 
-    scores = valider_temporel(ReferenceNaive(), entrainement)
-    print("\nRéférence naïve — validation croisée temporelle (5 plis)")
-    print(scores.round(1).to_string(index=False))
-    moy = scores.drop(columns=["pli", "validation"])
-    print(f"\nMoyenne ± écart-type : erreur médiane {moy.erreur_mediane_eur.mean():,.0f} ± "
-          f"{moy.erreur_mediane_eur.std():,.0f} € | MAPE {moy.mape_pct.mean():.1f} % | "
-          f"±10 % : {moy.a_10pct.mean():.1f} % | ±20 % : {moy.a_20pct.mean():.1f} %".replace(",", " "))
+    graine = config["modele"]["graine"]
+    modeles = {
+        "Référence naïve": ReferenceNaive(),
+        "Linéaire (prix)": modele_lineaire(log=False),
+        "Linéaire (log prix)": modele_lineaire(log=True),
+        "Boosting (prix)": modele_boosting(graine, log=False),
+        "Boosting (log prix)": modele_boosting(graine, log=True),
+    }
+    tableau = comparer(modeles, entrainement)
+    colonnes = ["erreur_mediane_eur_moy", "erreur_mediane_eur_ecart", "mape_pct_moy", "a_10pct_moy", "a_20pct_moy"]
+    print("\nComparaison — validation croisée temporelle (5 plis, moyenne sur les plis)")
+    print(tableau[colonnes].round(1).to_string())
+
+    # Évaluation finale : le choix est fait, le test sert maintenant pour la première fois.
+    print("\nÉvaluation finale sur le test (juil.-déc. 2025) — modèle entraîné sur tout l'entraînement")
+    finales = {
+        "Référence naïve": ReferenceNaive(),
+        "Linéaire (log prix)": modele_lineaire(log=True),
+        "Boosting (log prix) [RETENU]": modele_retenu(graine),
+    }
+    for nom, modele in finales.items():
+        globales, par_dep, par_type = evaluer_final(modele, entrainement, test)
+        print(f"  {nom:<30} erreur médiane {globales['erreur_mediane_eur']:>8,.0f} € | "
+              f"MAPE {globales['mape_pct']:4.1f} % | ±10 % : {globales['a_10pct']:4.1f} % | "
+              f"±20 % : {globales['a_20pct']:4.1f} %".replace(",", " "))
+    print("\nModèle retenu — erreurs par département")
+    print(par_dep.round(1).to_string())
+    print("\nModèle retenu — erreurs par type de bien")
+    print(par_type.round(1).to_string())
