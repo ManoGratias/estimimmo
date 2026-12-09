@@ -44,14 +44,14 @@ def echelle(valeurs, legende):
 
 
 def couche(donnees, colonne, couleurs, nom, infobulle, visible):
-    """Un cercle par commune ; sa taille suit le nombre de ventes."""
+    """Un petit point par commune, de taille fixe (la couleur porte l'information, pas la taille)."""
     groupe = folium.FeatureGroup(name=nom, show=visible)
     for _, c in donnees.iterrows():
         folium.CircleMarker(
             location=(c["latitude"], c["longitude"]),
-            radius=float(3 + 1.5 * np.sqrt(c["ventes"]) ** 0.8),
-            color="#ffffff", weight=1,                      # liseré blanc : sépare les cercles qui se chevauchent
-            fill=True, fill_color=couleurs(c[colonne]), fill_opacity=0.85,
+            radius=6,
+            color="#ffffff", weight=1,                      # liseré blanc : sépare les points voisins
+            fill=True, fill_color=couleurs(c[colonne]), fill_opacity=0.9,
             tooltip=infobulle(c),
         ).add_to(groupe)
     return groupe
@@ -59,6 +59,25 @@ def couche(donnees, colonne, couleurs, nom, infobulle, visible):
 
 def euros(x):
     return f"{x:,.0f}".replace(",", " ")
+
+
+def legende_html(titre, echelle_couleurs, format_valeur):
+    """Légende verticale lisible : une ligne par classe (carré de couleur + bornes)."""
+    bornes = echelle_couleurs.index
+    lignes = "".join(
+        f'<div><span style="display:inline-block;width:14px;height:14px;background:{couleur};'
+        f'margin-right:6px;vertical-align:middle"></span>{format_valeur(bornes[i])} – {format_valeur(bornes[i + 1])}</div>'
+        for i, couleur in enumerate(RAMPE))
+    return f'<div style="font-weight:600;margin:6px 0 4px">{titre}</div>{lignes}'
+
+
+def ajouter_legendes(carte, blocs):
+    """Un seul encadré en bas à gauche, qui regroupe les légendes des deux couches."""
+    contenu = "".join(blocs)
+    carte.get_root().html.add_child(folium.Element(
+        '<div style="position:fixed;bottom:24px;left:12px;z-index:9999;background:white;padding:8px 12px;'
+        'border-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,.3);font:13px sans-serif;color:#191919">'
+        f'{contenu}</div>'))
 
 
 def executer(config):
@@ -77,8 +96,10 @@ def executer(config):
     couche(erreurs, "mape", echelle_erreur, "Erreurs du modèle par commune (test)",
            lambda c: f"{c['nom_commune']} : erreur moyenne {c['mape']:.1f} % ({c['ventes']} ventes de test)",
            False).add_to(carte)
-    echelle_prix.add_to(carte)
-    echelle_erreur.add_to(carte)
+    ajouter_legendes(carte, [
+        legende_html("Prix médian au m² (€)", echelle_prix, euros),
+        legende_html("Erreur du modèle sur le test (%)", echelle_erreur, lambda x: f"{x:.0f}"),
+    ])
     folium.LayerControl(collapsed=False).add_to(carte)
 
     chemin = rapports / "carte_prix.html"
