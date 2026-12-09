@@ -27,6 +27,32 @@ def mediane_passee(ventes, cle, fenetre):
     return mediane, nombre
 
 
+NUMERIQUES = [
+    "surface_reelle_bati", "nombre_pieces_principales", "surface_terrain",
+    "longitude", "latitude", "annee", "mois", "prix_m2_voisinage",
+]
+CATEGORIELLES = ["type_local", "code_departement"]
+# code_commune n'est pas une caractéristique du modèle : il sert à la référence naïve.
+CARACTERISTIQUES = NUMERIQUES + CATEGORIELLES + ["code_commune"]
+CIBLE = "valeur_fonciere"
+
+
+def construire_caracteristiques(ventes, config):
+    """Ajoute les caractéristiques du sujet aux ventes nettoyées, triées par date.
+
+    Le tri par date est indispensable pour le découpage temporel et TimeSeriesSplit.
+    """
+    reglages = config["caracteristiques"]
+    donnees = ventes.sort_values("date_mutation", kind="stable").reset_index(drop=True)
+    donnees["annee"] = donnees["date_mutation"].dt.year
+    donnees["mois"] = donnees["date_mutation"].dt.month
+    donnees["nombre_pieces_principales"] = donnees["nombre_pieces_principales"].astype("float64")
+    donnees["prix_m2_voisinage"] = prix_m2_voisinage(
+        donnees, reglages["fenetre_voisinage"], reglages["min_ventes_commune"]
+    )
+    return donnees
+
+
 def prix_m2_voisinage(ventes, fenetre, min_ventes):
     """Prix médian au m² du voisinage, calculé uniquement avec des ventes antérieures.
 
