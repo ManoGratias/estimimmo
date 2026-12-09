@@ -105,11 +105,15 @@ def nettoyer(df, config):
     ]
 
     depart = df["id_mutation"].nunique()
-    rapport = [{"regle": "Données brutes", "ventes": depart, "retirees": 0}]
+    # On trace les LIGNES (ce que demande le sujet) et les VENTES (l'unité qui a du sens :
+    # avant R2 une vente occupe plusieurs lignes, après R2 une ligne = une vente).
+    rapport = [{"regle": "Données brutes", "lignes": len(df), "lignes_retirees": 0,
+                "ventes": depart, "retirees": 0}]
 
     def tracer(nom, avant, apres):
         n_avant, n_apres = avant["id_mutation"].nunique(), apres["id_mutation"].nunique()
-        rapport.append({"regle": nom, "ventes": n_apres, "retirees": n_avant - n_apres})
+        rapport.append({"regle": nom, "lignes": len(apres), "lignes_retirees": len(avant) - len(apres),
+                        "ventes": n_apres, "retirees": n_avant - n_apres})
         log.info("%s : %d ventes retirées, %d restantes", nom, n_avant - n_apres, n_apres)
 
     for nom, regle in etapes:
@@ -124,6 +128,7 @@ def nettoyer(df, config):
 
     rapport = pd.DataFrame(rapport)
     rapport["pct_restant"] = 100 * rapport["ventes"] / depart
+    rapport["pct_lignes_restant"] = 100 * rapport["lignes"] / rapport["lignes"].iloc[0]
     return resultat.reset_index(drop=True), rapport, seuils
 
 
@@ -139,11 +144,13 @@ def en_markdown(rapport, seuils):
         "",
         "Unité : la vente (`id_mutation`). Pourcentage restant par rapport aux données brutes.",
         "",
-        "| Règle | Ventes retirées | Ventes restantes | % restant |",
-        "|---|---|---|---|",
+        "| Règle | Lignes retirées | Lignes restantes | % lignes | Ventes retirées | Ventes restantes | % ventes |",
+        "|---|---|---|---|---|---|---|",
     ]
     for _, r in rapport.iterrows():
-        lignes.append(f"| {r.regle} | {nombre(r.retirees)} | {nombre(r.ventes)} | {r.pct_restant:.1f} % |")
+        lignes.append(f"| {r.regle} | {nombre(r.lignes_retirees)} | {nombre(r.lignes)} | "
+                      f"{r.pct_lignes_restant:.1f} % | {nombre(r.retirees)} | {nombre(r.ventes)} | "
+                      f"{r.pct_restant:.1f} % |")
     lignes += ["", "## Seuils de prix au m² (R5, calculés avant le semestre de test)", "",
                "| Département | Type | Bas (€/m²) | Haut (€/m²) |", "|---|---|---|---|"]
     for (dep, typ), s in seuils.iterrows():

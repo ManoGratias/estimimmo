@@ -17,9 +17,21 @@ from estimimmo.volumetrie import tableau_volumetrie  # noqa: E402
 
 log = logging.getLogger(__name__)
 
-# Palette catégorielle validée (ordre fixe : la couleur suit le département, jamais le rang)
-COULEURS_DEP = {"38": "#257de0", "73": "#f47230", "26": "#00b894"}
-NOMS_DEP = {"38": "Isère (38)", "73": "Savoie (73)", "26": "Drôme (26)"}
+# Palette catégorielle validée (8 teintes, ordre fixe). La couleur d'un département dépend de sa
+# place dans config.toml, jamais de son rang dans un graphique. Au-delà de 8 : gris (jamais de teinte inventée).
+PALETTE = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+GRIS = "#8a8a8a"
+
+
+def couleurs_departements(departements):
+    """{"38": "#257de0", ...} dans l'ordre de config.toml."""
+    return {dep: PALETTE[i] if i < len(PALETTE) else GRIS for i, dep in enumerate(departements)}
+
+
+def nom_dep(code):
+    return f"Dép. {code}"
+
+
 COULEURS_TYPE = {"Appartement": "#257de0", "Maison": "#f47230"}
 BLEU = "#257de0"
 ENCRE, ENCRE_2, GRILLE, AXE = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
@@ -47,15 +59,17 @@ def euros(x, _=None):
 
 # ---------------------------------------------------------------- les graphiques
 
-def figure_prix_mensuel(ventes, debut_test, chemin):
+def figure_prix_mensuel(ventes, debut_test, couleurs, chemin):
     """1. Prix médian au m² par mois et par département."""
     ventes = ventes.assign(prix_m2=ventes.valeur_fonciere / ventes.surface_reelle_bati,
                            mois=ventes.date_mutation.dt.to_period("M").dt.to_timestamp())
     serie = ventes.groupby(["mois", "code_departement"])["prix_m2"].median().unstack()
     fig, ax = plt.subplots(figsize=(9, 4.5))
-    for dep, couleur in COULEURS_DEP.items():
-        ax.plot(serie.index, serie[dep], color=couleur, linewidth=2, label=NOMS_DEP[dep])
-        ax.annotate(NOMS_DEP[dep], (serie.index[-1], serie[dep].iloc[-1]), xytext=(6, 0),
+    for dep, couleur in couleurs.items():
+        if dep not in serie:
+            continue
+        ax.plot(serie.index, serie[dep], color=couleur, linewidth=2, label=nom_dep(dep))
+        ax.annotate(nom_dep(dep), (serie.index[-1], serie[dep].iloc[-1]), xytext=(6, 0),
                     textcoords="offset points", va="center", color=ENCRE_2, fontsize=9)
     ax.axvline(pd.Timestamp(debut_test), color=AXE, linestyle="--", linewidth=1)
     ax.annotate("début du test", (pd.Timestamp(debut_test), ax.get_ylim()[1]), xytext=(4, -12),
@@ -109,7 +123,8 @@ def figure_estime_reel(estimations, chemin):
     fig, ax = plt.subplots(figsize=(6.5, 6))
     ax.scatter(estimations["valeur_fonciere"], estimations["estimation"], s=6, color=BLEU,
                alpha=0.25, linewidths=0)
-    bornes = [30_000, 2_000_000]
+    tous = pd.concat([estimations["valeur_fonciere"], estimations["estimation"]])
+    bornes = [tous.quantile(0.001) * 0.9, tous.quantile(0.999) * 1.1]   # cadrage tiré des données
     ax.plot(bornes, bornes, color=ENCRE_2, linewidth=1)
     ax.fill_between(bornes, [b * 0.8 for b in bornes], [b * 1.2 for b in bornes], color=GRILLE, alpha=0.6,
                     label="±20 % du prix réel")
@@ -132,19 +147,22 @@ def mape_par_groupe(estimations):
     return e.groupby(["code_departement", "type_local"])["err"].mean().unstack()
 
 
-def figure_erreurs_groupes(estimations, chemin):
+def figure_erreurs_groupes(estimations, departements, chemin):
     """5. MAPE par département et par type de bien."""
-    m = mape_par_groupe(estimations).loc[list(COULEURS_DEP)]
+    m = mape_par_groupe(estimations)
+    m = m.loc[[d for d in departements if d in m.index]]   # ordre de config.toml
     fig, ax = plt.subplots(figsize=(9, 4))
     largeur = 0.38
     positions = range(len(m))
     for k, (typ, couleur) in enumerate(COULEURS_TYPE.items()):
+        if typ not in m:
+            continue
         decalage = [p + (k - 0.5) * (largeur + 0.02) for p in positions]   # 2 % d'écart entre barres
         barres = ax.bar(decalage, m[typ], width=largeur, color=couleur, label=typ)
         for barre in barres:
             ax.annotate(f"{barre.get_height():.1f} %", (barre.get_x() + largeur / 2, barre.get_height()),
                         xytext=(0, 3), textcoords="offset points", ha="center", color=ENCRE_2, fontsize=9)
-    ax.set_xticks(list(positions), [NOMS_DEP[d] for d in m.index])
+    ax.set_xticks(list(positions), [nom_dep(d) for d in m.index])
     style(ax, "Erreur relative moyenne (MAPE) par département et type de bien — test", y="MAPE (%)")
     ax.grid(axis="x", visible=False)
     ax.legend(frameon=False, labelcolor=ENCRE_2)
@@ -180,11 +198,13 @@ def executer(config):
     with open(config["chemins"]["modeles"] / f"{config['modele']['nom_fichier']}.json", encoding="utf-8") as f:
         meta = json.load(f)
 
-    figure_prix_mensuel(ventes, config["modele"]["debut_test"], figures / "1_prix_mensuel.png")
+    departements = config["donnees"]["departements"]
+    figure_prix_mensuel(ventes, config["modele"]["debut_test"], couleurs_departements(departements),
+                        figures / "1_prix_mensuel.png")
     figure_nettoyage(nettoyage, figures / "2_nettoyage.png")
     figure_comparaison(test, figures / "3_comparaison_modeles.png")
     figure_estime_reel(estimations, figures / "4_estime_reel.png")
-    figure_erreurs_groupes(estimations, figures / "5_erreurs_groupes.png")
+    figure_erreurs_groupes(estimations, departements, figures / "5_erreurs_groupes.png")
 
     f = meta["fourchette"]
     noms_cv = {"erreur_mediane_eur_moy": "Erreur médiane (€)", "erreur_mediane_eur_ecart": "± écart-type (€)",
@@ -194,9 +214,11 @@ def executer(config):
     mape = mape_par_groupe(estimations).round(1)
     mape.index.name = "Département"
 
-    nettoyage_md = nettoyage.set_index("regle")[["retirees", "ventes", "pct_restant"]]
+    nettoyage_md = nettoyage.set_index("regle")[
+        ["lignes_retirees", "lignes", "pct_lignes_restant", "retirees", "ventes", "pct_restant"]]
     nettoyage_md.index.name = "Règle"
-    nettoyage_md.columns = ["Ventes retirées", "Ventes restantes", "% restant"]
+    nettoyage_md.columns = ["Lignes retirées", "Lignes restantes", "% lignes",
+                            "Ventes retirées", "Ventes restantes", "% ventes"]
 
     sections = [
         "# EstimImmo — rapport généré automatiquement",
@@ -212,7 +234,8 @@ def executer(config):
         "",
         "## 2. Nettoyage",
         "",
-        "Unité : la vente (`id_mutation`). Les seuils de prix au m² (R5) sont calculés avant le semestre de test.",
+        "Lignes du fichier et ventes (`id_mutation`) : avant R2, une vente occupe plusieurs lignes ; "
+        "après R2, une ligne = une vente. Les seuils de prix au m² (R5) sont calculés avant le semestre de test.",
         "",
         tableau_md(nettoyage_md, "{:,.0f}"),
         "",

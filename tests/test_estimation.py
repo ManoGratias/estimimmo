@@ -21,11 +21,11 @@ BIEN = {"type_local": "Appartement", "surface_reelle_bati": 45.0, "nombre_pieces
 ])
 def test_valider_bien_refuse_une_entree_invalide(champ, valeur):
     with pytest.raises(ValueError):
-        valider_bien({**BIEN, champ: valeur}, surface_min=9)
+        valider_bien({**BIEN, champ: valeur}, surface_min=9, surface_max=1000, pieces_max=30)
 
 
 def test_valider_bien_accepte_un_bien_correct():
-    valider_bien(BIEN, surface_min=9)   # ne doit rien lever
+    valider_bien(BIEN, surface_min=9, surface_max=1000, pieces_max=30)   # ne doit rien lever
 
 
 def test_distance_grenoble_chambery():
@@ -73,6 +73,10 @@ comparables = 5
 ecart_surface = 0.3
 mois_comparables = 24
 url_geocodage = "https://exemple.invalid/"
+essais_geocodage = 1
+timeout_geocodage = 1
+surface_max = 1000
+pieces_max = 30
 """, encoding="utf-8")
     ventes = pd.DataFrame({
         "date_mutation": pd.date_range("2025-01-01", periods=30, freq="7D"),
@@ -103,6 +107,22 @@ def test_commande_estimer_entree_invalide_code_de_sortie_1(projet_miniature):
     code = main(["--config", str(projet_miniature), "estimer", "--type", "Appartement",
                  "--surface", "2", "--pieces", "1", "--lon", "5.72", "--lat", "45.19"])
     assert code == 1
+
+
+def test_bien_hors_des_departements_du_modele_refuse(projet_miniature):
+    """Toulouse (31) avec un modèle entraîné sur l'Isère (38) : refus clair, pas d'estimation absurde."""
+    import pandas as pd
+
+    from estimimmo.config import charger_config
+    from estimimmo.estimation import estimer
+    from estimimmo.modele import charger_modele
+
+    config = charger_config(projet_miniature)
+    modele, meta = charger_modele(config)
+    ventes = pd.read_parquet(config["chemins"]["traite"] / "ventes.parquet")
+    bien = {**BIEN, "longitude": 1.44, "latitude": 43.60, "code_commune": "31555"}
+    with pytest.raises(ValueError, match="hors des départements"):
+        estimer(bien, ventes, modele, meta, config)
 
 
 def test_configuration_absente_code_de_sortie_1(tmp_path):

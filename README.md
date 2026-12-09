@@ -33,7 +33,7 @@ et renvoie un code de sortie non nul en cas d'échec.
 | `python -m estimimmo carte` | module : carte interactive des prix et des erreurs |
 | `python -m estimimmo rapport` | rapport Markdown avec graphiques (`reports/rapport.md`) |
 | `python -m estimimmo estimer ...` | estime un bien (voir ci-dessous) |
-| `python -m pytest` | 28 tests |
+| `python -m pytest` | 30 tests |
 
 ```bash
 python -m estimimmo estimer --type Appartement --surface 45 --pieces 2 --adresse "Place Saint-Léger, Chambéry"
@@ -61,7 +61,7 @@ src/estimimmo/
   rapport.py          rapport Markdown + graphiques
   anomalies.py        module détection d'anomalies
   carte.py            module carte des prix
-tests/                28 tests pytest
+tests/                30 tests pytest
 ```
 
 ## Choix et résultats
@@ -72,6 +72,9 @@ Trois marchés contrastés : urbain (Grenoble), montagne (stations de ski), plus
 En Parquet, les données sont 4 fois plus petites que le CSV décompressé (17 Mo contre 70 Mo).
 
 ### Nettoyage (5 règles, chacune une fonction testée)
+
+Le rapport (`reports/nettoyage.md`) donne pour chaque règle les **lignes** et les **ventes** retirées
+(avant R2, une vente occupe plusieurs lignes ; après R2, une ligne = une vente). Ventes restantes :
 
 | Règle | Ventes restantes |
 |---|---|
@@ -106,7 +109,9 @@ sur l'entraînement. Toute la préparation est dans des `Pipeline` scikit-learn.
 | Linéaire (Ridge, log prix) | 44 551 € | 34.4 % | 21.6 % | 42.3 % |
 | **Gradient boosting (log prix) — retenu** | **33 537 €** | **26.4 %** | **28.7 %** | **55.5 %** |
 
-- Le boosting a été choisi en validation croisée ; le test confirme le classement et des scores du même ordre.
+- Le modèle retenu est choisi **automatiquement** : le plus bas sur `critere_choix` (erreur médiane) en
+  validation croisée (`config.toml`). C'est le boosting sur log(prix) ; le test confirme le classement et des scores du même ordre.
+- Les trois approches, y compris la référence naïve, sont dans des `Pipeline` scikit-learn.
 - Le modèle linéaire fait moins bien que la référence : un effet linéaire de la longitude ou de la latitude n'a pas de sens pour un marché immobilier.
 - Apprendre `log(prix)` améliore le MAPE (31.3 → 28.9 % en validation croisée) mais pas les parts à ±10/20 % : un gain réel mais modeste.
 - Le plus difficile : la **Savoie** (prix très variables entre stations) et les **maisons** (DVF ne dit rien de leur état).

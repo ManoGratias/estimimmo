@@ -20,14 +20,14 @@ LON_MIN, LON_MAX, LAT_MIN, LAT_MAX = -5.5, 10.0, 41.0, 51.5
 
 # ---------------------------------------------------------------- validation des entrées
 
-def valider_bien(bien, surface_min):
+def valider_bien(bien, surface_min, surface_max, pieces_max):
     """Vérifie les caractéristiques saisies ; lève ValueError avec un message clair."""
     if bien["type_local"] not in LOGEMENTS:
         raise ValueError(f"type de bien inconnu : {bien['type_local']!r} (attendu : {', '.join(LOGEMENTS)})")
-    if not surface_min <= bien["surface_reelle_bati"] <= 1000:
+    if not surface_min <= bien["surface_reelle_bati"] <= surface_max:
         raise ValueError(f"surface invraisemblable : {bien['surface_reelle_bati']} m² "
-                         f"(attendu entre {surface_min} et 1000)")
-    if not 1 <= bien["nombre_pieces_principales"] <= 30:
+                         f"(attendu entre {surface_min} et {surface_max})")
+    if not 1 <= bien["nombre_pieces_principales"] <= pieces_max:
         raise ValueError(f"nombre de pièces invraisemblable : {bien['nombre_pieces_principales']}")
     if bien.get("surface_terrain", 0) < 0:
         raise ValueError("la surface de terrain ne peut pas être négative")
@@ -38,12 +38,12 @@ def valider_bien(bien, surface_min):
 
 # ---------------------------------------------------------------- adresse -> coordonnées
 
-def geocoder(adresse, url, timeout=10):
+def geocoder(adresse, url, essais, timeout):
     """Adresse -> (longitude, latitude, code commune, libellé) avec l'API Adresse (data.gouv).
 
     Réessaie en cas d'erreur réseau (même décorateur que le téléchargement).
     """
-    @reessayer(essais=3, attente=1.0, exceptions=(requests.ConnectionError, requests.Timeout))
+    @reessayer(essais=essais, attente=1.0, exceptions=(requests.ConnectionError, requests.Timeout))
     def appeler():
         reponse = requests.get(url, params={"q": adresse, "limit": 1}, timeout=timeout)
         reponse.raise_for_status()
@@ -113,13 +113,19 @@ def estimer(bien, ventes, modele, meta, config, date=None):
 
     Renvoie un dictionnaire : prix, fourchette basse et haute, comparables.
     """
-    valider_bien(bien, config["nettoyage"]["surface_min"])
+    valider_bien(bien, config["nettoyage"]["surface_min"], config["estimation"]["surface_max"],
+                 config["estimation"]["pieces_max"])
     date = pd.Timestamp(date) if date else ventes["date_mutation"].max() + pd.Timedelta("1D")
 
     if not bien.get("code_commune"):
         bien["code_commune"], bien["code_departement"] = commune_la_plus_proche(
             ventes, bien["longitude"], bien["latitude"])
     bien.setdefault("code_departement", bien["code_commune"][:2])
+    couverts = sorted(ventes["code_departement"].unique())
+    if bien["code_departement"] not in couverts:
+        # Ex. : une adresse mal comprise par le géocodage (« Place de Montélimar, Toulouse »)
+        raise ValueError(f"le bien est dans le département {bien['code_departement']}, hors des départements "
+                         f"du modèle ({', '.join(couverts)}) : vérifiez l'adresse ou les coordonnées")
 
     reglages = config["caracteristiques"]
     ligne = {

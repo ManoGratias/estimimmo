@@ -35,10 +35,20 @@ graine     = 42
 debut_test = "2025-07-01"   # test final = le semestre le plus récent (juil.-déc. 2025)
 nom_fichier = "modele_prix" # models/modele_prix.joblib + models/modele_prix.json
 n_plis     = 5              # validation croisée temporelle
+critere_choix = "erreur_mediane_eur_moy"   # le modèle retenu = le plus bas sur ce critère en validation croisée
+ridge_alpha   = 1.0                        # régularisation du modèle linéaire
 
 [anomalies]
 contamination = 0.02   # IsolationForest : part de ventes considérées comme suspectes (2 %)
 echantillon   = 15     # nombre de ventes suspectes montrées pour l'analyse à la main
+
+[anomalies.seuils_motifs]   # pistes d'explication affichées pour chaque vente suspecte
+ecart_bas        = 0.4      # prix au m² < 0.4 × celui du secteur
+ecart_haut       = 2.5      # prix au m² > 2.5 × celui du secteur
+m2_par_piece_min = 9
+m2_par_piece_max = 60
+terrain_max      = 20000    # m²
+surface_max      = 300      # m²
 
 [carte]
 min_ventes_commune = 10   # une commune n'apparaît que si elle a au moins 10 ventes
@@ -49,3 +59,7 @@ comparables      = 5      # nombre de ventes comparables affichées
 ecart_surface    = 0.30   # comparables : surface à ±30 % du bien
 mois_comparables = 24     # comparables : ventes des 24 derniers mois
 url_geocodage    = "https://api-adresse.data.gouv.fr/search/"   # adresse -> coordonnées
+essais_geocodage = 3
+timeout_geocodage = 10    # secondes
+surface_max      = 1000   # m² : au-delà, la saisie est refusée
+pieces_max       = 30

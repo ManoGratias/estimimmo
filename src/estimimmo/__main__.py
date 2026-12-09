@@ -61,7 +61,9 @@ def cmd_estimer(config, args):
         "surface_terrain": args.terrain,
     }
     if args.adresse:
-        lon, lat, code_commune, libelle = geocoder(args.adresse, config["estimation"]["url_geocodage"])
+        reglages = config["estimation"]
+        lon, lat, code_commune, libelle = geocoder(args.adresse, reglages["url_geocodage"],
+                                                   reglages["essais_geocodage"], reglages["timeout_geocodage"])
         log.info("Adresse trouvée : %s (commune %s)", libelle, code_commune)
         bien.update(longitude=lon, latitude=lat, code_commune=code_commune)
     else:

@@ -14,7 +14,7 @@ import joblib
 import numpy as np
 import pandas as pd
 import sklearn
-from sklearn.base import BaseEstimator, RegressorMixin
+from sklearn.base import BaseEstimator, RegressorMixin, clone
 from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.impute import SimpleImputer
@@ -78,13 +78,18 @@ def avec_log(modele):
     return TransformedTargetRegressor(regressor=modele, func=np.log, inverse_func=np.exp)
 
 
-def modele_lineaire(log=True):
+def modele_naif():
+    """La référence naïve, elle aussi dans un Pipeline (comme les deux autres approches)."""
+    return make_pipeline(ReferenceNaive())
+
+
+def modele_lineaire(alpha, log=True):
     """Ridge dans un Pipeline : toute la préparation est apprise sur l'entraînement seul."""
     preparation = ColumnTransformer([
         ("num", make_pipeline(SimpleImputer(strategy="median"), StandardScaler()), NUMERIQUES),
         ("cat", OneHotEncoder(handle_unknown="ignore"), CATEGORIELLES),
     ])  # les autres colonnes (dont code_commune) sont ignorées
-    modele = make_pipeline(preparation, Ridge(alpha=1.0))
+    modele = make_pipeline(preparation, Ridge(alpha=alpha))
     return avec_log(modele) if log else modele
 
 
@@ -98,23 +103,24 @@ def modele_boosting(graine, log=True):
     return avec_log(modele) if log else modele
 
 
-def modele_retenu(graine):
-    """Le modèle choisi en validation croisée : gradient boosting sur log(prix).
-
-    Choix fait le 09/12/2026 : meilleure erreur médiane (34 340 €) et meilleur MAPE (28.9 %).
-    """
-    return modele_boosting(graine, log=True)
-
-
-def candidats(graine):
-    """Les approches comparées en validation croisée (avec et sans log)."""
+def candidats(config):
+    """Les approches comparées en validation croisée (avec et sans log), réglages de config.toml."""
+    graine, alpha = config["modele"]["graine"], config["modele"]["ridge_alpha"]
     return {
-        "Référence naïve": ReferenceNaive(),
-        "Linéaire (prix)": modele_lineaire(log=False),
-        "Linéaire (log prix)": modele_lineaire(log=True),
+        "Référence naïve": modele_naif(),
+        "Linéaire (prix)": modele_lineaire(alpha, log=False),
+        "Linéaire (log prix)": modele_lineaire(alpha, log=True),
         "Boosting (prix)": modele_boosting(graine, log=False),
         "Boosting (log prix)": modele_boosting(graine, log=True),
     }
+
+
+def choisir(tableau, critere):
+    """Le modèle retenu = le meilleur (le plus bas) selon `critere`, en validation croisée.
+
+    Le choix est tiré des chiffres, pas écrit à la main : si les données changent, il suit.
+    """
+    return tableau[critere].idxmin()
 
 
 # ---------------------------------------------------------------- métriques et validation
@@ -239,18 +245,23 @@ def entrainer(config):
     log.info("Entraînement : %d ventes (%s → %s)", len(entrainement),
              f"{entrainement.date_mutation.min():%Y-%m-%d}", f"{entrainement.date_mutation.max():%Y-%m-%d}")
 
-    tableau = comparer(candidats(graine), entrainement, n_plis)
+    modeles = candidats(config)
+    tableau = comparer(modeles, entrainement, n_plis)
     rapports = config["chemins"]["rapports"]
     rapports.mkdir(parents=True, exist_ok=True)
     tableau.to_csv(rapports / "comparaison_cv.csv", index_label="modele")
 
-    fourchette = calibrer_fourchette(modele_retenu(graine), entrainement, n_plis,
+    critere = config["modele"]["critere_choix"]
+    nom = choisir(tableau, critere)
+    log.info("Modèle retenu (meilleur « %s » en validation croisée) : %s", critere, nom)
+    fourchette = calibrer_fourchette(clone(modeles[nom]), entrainement, n_plis,
                                      config["estimation"]["couverture"])
-    modele = modele_retenu(graine).fit(entrainement[CARACTERISTIQUES], entrainement[CIBLE])
+    modele = clone(modeles[nom]).fit(entrainement[CARACTERISTIQUES], entrainement[CIBLE])
 
     meta = {
         "cree_le": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "modele": "HistGradientBoostingRegressor sur log(prix), dans un Pipeline",
+        "modele": nom,
+        "critere_choix": critere,
         "versions": {"python": platform.python_version(), "scikit-learn": sklearn.__version__,
                      "pandas": pd.__version__, "numpy": np.__version__},
         "graine": graine,
@@ -258,7 +269,7 @@ def entrainer(config):
                                  "fin": f"{entrainement.date_mutation.max():%Y-%m-%d}",
                                  "ventes": len(entrainement)},
         "caracteristiques": {"numeriques": NUMERIQUES, "categorielles": CATEGORIELLES},
-        "scores_validation_croisee": tableau.loc["Boosting (log prix)"].to_dict(),
+        "scores_validation_croisee": tableau.loc[nom].to_dict(),
         "fourchette": fourchette,
     }
     chemin = sauvegarder(modele, meta, config)
@@ -270,16 +281,18 @@ def evaluer(config):
     """Évaluation finale, UNE fois, sur le semestre de test. Complète les métadonnées."""
     modele, meta = charger_modele(config)
     entrainement, test = charger_donnees(config)
-    graine = config["modele"]["graine"]
 
     estime, globales, par_dep, par_type = evaluer_sur_test(modele, test)
 
-    # Pour comparer honnêtement, les deux autres approches sont entraînées pareil et mesurées sur le test
+    # Pour comparer honnêtement, les autres approches sont entraînées pareil et mesurées sur le test.
+    # Le choix est déjà fait (en validation croisée) : ces chiffres ne servent qu'à le documenter.
     lignes = {}
-    for nom, autre in [("Référence naïve", ReferenceNaive()), ("Linéaire (log prix)", modele_lineaire(log=True))]:
+    for nom, autre in candidats(config).items():
+        if nom == meta["modele"]:
+            lignes[f"{nom} — retenu"] = globales
+            continue
         autre.fit(entrainement[CARACTERISTIQUES], entrainement[CIBLE])
         lignes[nom] = metriques(test[CIBLE], autre.predict(test[CARACTERISTIQUES]))
-    lignes["Boosting (log prix) — retenu"] = globales
     comparaison = pd.DataFrame(lignes).T
 
     # Couverture réelle de la fourchette sur le test

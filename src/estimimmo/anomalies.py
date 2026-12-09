@@ -12,10 +12,11 @@ import logging
 
 import numpy as np
 import pandas as pd
+from sklearn.base import clone
 from sklearn.ensemble import IsolationForest
 
 from estimimmo.caracteristiques import CARACTERISTIQUES, CIBLE
-from estimimmo.modele import charger_donnees, metriques, modele_retenu
+from estimimmo.modele import charger_donnees, charger_modele, metriques
 
 log = logging.getLogger(__name__)
 
@@ -43,31 +44,30 @@ def detecter(ventes, contamination, graine):
     return ventes.assign(score=foret.score_samples(X), suspecte=foret.predict(X) == -1)
 
 
-def motif_probable(v):
-    """Une piste d'explication automatique, à vérifier à la main."""
-    ecart = v["ecart_secteur"]
+def motif_probable(v, s):
+    """Une piste d'explication automatique, à vérifier à la main. `s` : seuils de config.toml."""
     motifs = []
-    if ecart < 0.4:
+    if v["ecart_secteur"] < s["ecart_bas"]:
         motifs.append("prix très bas pour le secteur")
-    if ecart > 2.5:
+    if v["ecart_secteur"] > s["ecart_haut"]:
         motifs.append("prix très haut pour le secteur")
-    if v["m2_par_piece"] < 9:
+    if v["m2_par_piece"] < s["m2_par_piece_min"]:
         motifs.append("beaucoup de pièces pour la surface")
-    if v["m2_par_piece"] > 60:
+    if v["m2_par_piece"] > s["m2_par_piece_max"]:
         motifs.append("très grandes pièces")
-    if v["surface_terrain"] > 20_000:
+    if v["surface_terrain"] > s["terrain_max"]:
         motifs.append("très grand terrain (bien agricole ?)")
-    if v["surface_reelle_bati"] > 300:
+    if v["surface_reelle_bati"] > s["surface_max"]:
         motifs.append("très grande surface")
     return ", ".join(motifs) or "combinaison inhabituelle"
 
 
-def effet_du_retrait(entrainement, test, graine):
-    """Même modèle, entraîné avec puis sans les ventes suspectes, mesuré sur le même test."""
+def effet_du_retrait(modele_reference, entrainement, test):
+    """Le modèle retenu, réentraîné avec puis sans les ventes suspectes, mesuré sur le même test."""
     resultats = {}
     for nom, donnees in [("Avec toutes les ventes", entrainement),
                          ("Sans les ventes suspectes", entrainement[~entrainement["suspecte"]])]:
-        modele = modele_retenu(graine).fit(donnees[CARACTERISTIQUES], donnees[CIBLE])
+        modele = clone(modele_reference).fit(donnees[CARACTERISTIQUES], donnees[CIBLE])
         resultats[nom] = {"ventes_entrainement": len(donnees),
                           **metriques(test[CIBLE], modele.predict(test[CARACTERISTIQUES]))}
     return pd.DataFrame(resultats).T
@@ -85,10 +85,11 @@ def executer(config):
     suspectes["m2_par_piece"] = suspectes["surface_reelle_bati"] / suspectes["nombre_pieces_principales"].clip(lower=1)
     # prix au m² de la vente / prix médian du secteur (1 = au prix du secteur)
     suspectes["ecart_secteur"] = suspectes["prix_m2"] / suspectes["prix_m2_voisinage"]
-    suspectes["motif_probable"] = suspectes.apply(motif_probable, axis=1)
+    suspectes["motif_probable"] = suspectes.apply(motif_probable, axis=1, s=reglages["seuils_motifs"])
     suspectes.to_parquet(config["chemins"]["traite"] / "ventes_suspectes.parquet", index=False)
 
-    effet = effet_du_retrait(entrainement, test, graine)
+    modele_reference, _ = charger_modele(config)   # le modèle retenu par « entrainer »
+    effet = effet_du_retrait(modele_reference, entrainement, test)
     log.info("Effet du retrait sur le test : %.0f € -> %.0f €",
              effet.iloc[0]["erreur_mediane_eur"], effet.iloc[1]["erreur_mediane_eur"])
 
