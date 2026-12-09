@@ -36,6 +36,13 @@ debut_test = "2025-07-01"   # test final = le semestre le plus récent (juil.-d�
 nom_fichier = "modele_prix" # models/modele_prix.joblib + models/modele_prix.json
 n_plis     = 5              # validation croisée temporelle
 
+[anomalies]
+contamination = 0.02   # IsolationForest : part de ventes considérées comme suspectes (2 %)
+echantillon   = 15     # nombre de ventes suspectes montrées pour l'analyse à la main
+
+[carte]
+min_ventes_commune = 10   # une commune n'apparaît que si elle a au moins 10 ventes
+
 [estimation]
 couverture       = 0.80   # la fourchette doit contenir 80 % des vrais prix
 comparables      = 5      # nombre de ventes comparables affichées
