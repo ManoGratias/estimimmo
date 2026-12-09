@@ -1,32 +1,19 @@
 """Jalon 1 — Téléchargement des fichiers DVF.
 
-Lance : python -m estimimmo.ingestion   (depuis la racine du projet)
+Lancé par : python -m estimimmo telecharger
 """
 import gzip
 import logging
 import time
-from datetime import datetime
 
 import requests
 
-from estimimmo.config import charger_config
 from estimimmo.reessai import reessayer
 
 log = logging.getLogger(__name__)
 
 # Erreurs réseau qui justifient un nouvel essai
 ERREURS_RESEAU = (requests.ConnectionError, requests.Timeout, requests.HTTPError)
-
-
-def configurer_journal(dossier):
-    """Messages horodatés vers la console ET vers un fichier propre à cette exécution."""
-    dossier.mkdir(parents=True, exist_ok=True)
-    fichier = dossier / f"ingestion_{datetime.now():%Y%m%d_%H%M%S}.log"
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)-8s %(name)s : %(message)s",
-        handlers=[logging.StreamHandler(), logging.FileHandler(fichier, encoding="utf-8")],
-    )
 
 
 def fichier_valide(chemin):
@@ -88,9 +75,3 @@ def telecharger_tout(config):
 
     log.info("%d fichiers prêts dans %s", len(chemins), dossier_brut)
     return chemins
-
-
-if __name__ == "__main__":
-    config = charger_config()
-    configurer_journal(config["chemins"]["journaux"])
-    telecharger_tout(config)

@@ -1,6 +1,6 @@
 """Jalon 2 — Nettoyage tracé : 5 règles, chacune une fonction, et un rapport.
 
-Lance : python -m estimimmo.nettoyage   (depuis la racine du projet)
+Lancé par : python -m estimimmo preparer
 
 Unité de comptage : la VENTE (id_mutation). Une vente DVF occupe souvent plusieurs
 lignes ; après la règle 2, une ligne = une vente.
@@ -9,7 +9,6 @@ import logging
 
 import pandas as pd
 
-from estimimmo.config import charger_config
 from estimimmo.stockage import lire_parquet
 
 log = logging.getLogger(__name__)
@@ -167,8 +166,3 @@ def executer(config):
     print(texte)
     log.info("%d ventes propres écrites dans %s", len(ventes), sortie)
     return ventes
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-8s %(name)s : %(message)s")
-    executer(charger_config())

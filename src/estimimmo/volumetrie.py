@@ -1,14 +1,12 @@
 """Jalon 1 — Rapport de volumétrie : lignes et taille sur disque, CSV contre Parquet.
 
-Lance : python -m estimimmo.volumetrie   (depuis la racine du projet)
+Lancé par : python -m estimimmo preparer
 """
 import gzip
 import logging
 
 import pandas as pd
 import pyarrow.parquet as pq
-
-from estimimmo.config import charger_config
 
 log = logging.getLogger(__name__)
 
@@ -81,8 +79,3 @@ def ecrire_rapport(config):
     print(texte)
     log.info("Rapport de volumétrie écrit dans %s", chemin)
     return df
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-8s %(name)s : %(message)s")
-    ecrire_rapport(charger_config())

@@ -1,6 +1,9 @@
-"""Jalon 3 — Découpage temporel, référence naïve, métriques et validation croisée temporelle.
+"""Jalon 3 et 4 — Modèles, validation croisée temporelle, évaluation finale, sauvegarde.
 
-Lance : python -m estimimmo.modele   (depuis la racine du projet)
+Deux étapes, appelées par la CLI :
+- entrainer : compare les approches en validation croisée SUR L'ENTRAÎNEMENT,
+              entraîne le modèle retenu et le sauvegarde ;
+- evaluer   : mesure UNE fois le modèle sauvegardé sur le semestre de test.
 """
 import json
 import logging
@@ -23,12 +26,18 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from estimimmo.caracteristiques import (
     CARACTERISTIQUES, CATEGORIELLES, CIBLE, NUMERIQUES, construire_caracteristiques,
 )
-from estimimmo.config import charger_config
 
 log = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------- découpage temporel
+# ---------------------------------------------------------------- données et découpage
+
+def charger_donnees(config):
+    """Ventes nettoyées + caractéristiques, découpées en (entraînement, test)."""
+    ventes = pd.read_parquet(config["chemins"]["traite"] / "ventes.parquet")
+    donnees = construire_caracteristiques(ventes, config)
+    return decouper_temporel(donnees, config["modele"]["debut_test"])
+
 
 def decouper_temporel(donnees, debut_test):
     """Entraînement = avant `debut_test` ; test = à partir de `debut_test` (le dernier semestre).
@@ -39,7 +48,7 @@ def decouper_temporel(donnees, debut_test):
     return donnees[~est_test].reset_index(drop=True), donnees[est_test].reset_index(drop=True)
 
 
-# ---------------------------------------------------------------- référence naïve
+# ---------------------------------------------------------------- les trois approches
 
 class ReferenceNaive(BaseEstimator, RegressorMixin):
     """Prix estimé = prix médian au m² de la commune (appris sur l'entraînement) × surface.
@@ -63,8 +72,6 @@ class ReferenceNaive(BaseEstimator, RegressorMixin):
         )
         return (prix_m2 * X["surface_reelle_bati"]).to_numpy()
 
-
-# ---------------------------------------------------------------- les deux vrais modèles
 
 def avec_log(modele):
     """Le modèle apprend log(prix) ; ses prédictions sont remises en euros par exp."""
@@ -99,61 +106,49 @@ def modele_retenu(graine):
     return modele_boosting(graine, log=True)
 
 
-def evaluer_final(modele, entrainement, test):
-    """Évaluation finale : entraîne sur TOUT l'entraînement, mesure UNE fois sur le test.
-
-    Renvoie (métriques globales, métriques par département, métriques par type de bien).
-    """
-    modele.fit(entrainement[CARACTERISTIQUES], entrainement[CIBLE])
-    estime = pd.Series(modele.predict(test[CARACTERISTIQUES]), index=test.index)
-    globales = metriques(test[CIBLE], estime)
-
-    def par_groupe(colonne):
-        return pd.DataFrame({
-            valeur: {"ventes": len(g), **metriques(g[CIBLE], estime[g.index])}
-            for valeur, g in test.groupby(colonne)
-        }).T
-
-    return globales, par_groupe("code_departement"), par_groupe("type_local")
-
-
-# ---------------------------------------------------------------- sauvegarde
-
-def metadonnees(entrainement, test, graine, scores_cv, scores_test):
-    """Tout ce qu'il faut savoir pour réutiliser (ou contester) le modèle plus tard."""
+def candidats(graine):
+    """Les approches comparées en validation croisée (avec et sans log)."""
     return {
-        "cree_le": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "modele": "HistGradientBoostingRegressor sur log(prix), dans un Pipeline",
-        "versions": {"python": platform.python_version(), "scikit-learn": sklearn.__version__,
-                     "pandas": pd.__version__, "numpy": np.__version__},
-        "graine": graine,
-        "periode_entrainement": {"debut": f"{entrainement.date_mutation.min():%Y-%m-%d}",
-                                 "fin": f"{entrainement.date_mutation.max():%Y-%m-%d}",
-                                 "ventes": len(entrainement)},
-        "periode_test": {"debut": f"{test.date_mutation.min():%Y-%m-%d}",
-                         "fin": f"{test.date_mutation.max():%Y-%m-%d}", "ventes": len(test)},
-        "caracteristiques": {"numeriques": NUMERIQUES, "categorielles": CATEGORIELLES},
-        "scores_validation_croisee": scores_cv,
-        "scores_test": scores_test,
+        "Référence naïve": ReferenceNaive(),
+        "Linéaire (prix)": modele_lineaire(log=False),
+        "Linéaire (log prix)": modele_lineaire(log=True),
+        "Boosting (prix)": modele_boosting(graine, log=False),
+        "Boosting (log prix)": modele_boosting(graine, log=True),
     }
 
 
-def sauvegarder(modele, meta, config):
-    """Écrit le modèle (.joblib) et ses métadonnées (.json) dans le dossier des modèles."""
-    dossier = config["chemins"]["modeles"]
-    dossier.mkdir(parents=True, exist_ok=True)
-    chemin = dossier / f"{config['modele']['nom_fichier']}.joblib"
-    joblib.dump(modele, chemin)
-    with open(chemin.with_suffix(".json"), "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=2, default=float)
-    return chemin
+# ---------------------------------------------------------------- métriques et validation
+
+def metriques(y_vrai, y_estime):
+    """Erreur absolue médiane (€), MAPE (%), part des estimations à ±10 % et ±20 %."""
+    y_vrai, y_estime = np.asarray(y_vrai, dtype=float), np.asarray(y_estime, dtype=float)
+    ecart_relatif = np.abs(y_estime - y_vrai) / y_vrai
+    return {
+        "erreur_mediane_eur": float(np.median(np.abs(y_estime - y_vrai))),
+        "mape_pct": float(100 * ecart_relatif.mean()),
+        "a_10pct": float(100 * (ecart_relatif <= 0.10).mean()),
+        "a_20pct": float(100 * (ecart_relatif <= 0.20).mean()),
+    }
 
 
-def charger_modele(config):
-    """Recharge le modèle et ses métadonnées (fichiers créés par nous : de confiance)."""
-    chemin = config["chemins"]["modeles"] / f"{config['modele']['nom_fichier']}.joblib"
-    with open(chemin.with_suffix(".json"), encoding="utf-8") as f:
-        return joblib.load(chemin), json.load(f)
+def plis_temporels(donnees, n_plis):
+    """Les plis de TimeSeriesSplit (les lignes doivent être triées par date)."""
+    return list(TimeSeriesSplit(n_splits=n_plis).split(donnees))
+
+
+def valider_temporel(modele, entrainement, n_plis=5):
+    """Validation croisée TEMPORELLE : chaque pli apprend sur le passé, teste sur la suite.
+
+    Renvoie un DataFrame : une ligne de métriques par pli.
+    """
+    X, y = entrainement[CARACTERISTIQUES], entrainement[CIBLE]
+    resultats = []
+    for pli, (i_app, i_val) in enumerate(plis_temporels(X, n_plis), start=1):
+        modele.fit(X.iloc[i_app], y.iloc[i_app])
+        scores = metriques(y.iloc[i_val], modele.predict(X.iloc[i_val]))
+        dates = entrainement["date_mutation"].iloc[i_val]
+        resultats.append({"pli": pli, "validation": f"{dates.min():%Y-%m} → {dates.max():%Y-%m}", **scores})
+    return pd.DataFrame(resultats)
 
 
 def resumer(scores):
@@ -171,83 +166,146 @@ def comparer(modeles, entrainement, n_plis=5):
     return pd.DataFrame(lignes).T
 
 
-# ---------------------------------------------------------------- métriques du sujet
+def calibrer_fourchette(modele, entrainement, n_plis, couverture):
+    """Fourchette = quantiles du rapport prix réel / prix estimé, sur le DERNIER pli de validation.
 
-def metriques(y_vrai, y_estime):
-    """Erreur absolue médiane (€), MAPE (%), part des estimations à ±10 % et ±20 %."""
-    y_vrai, y_estime = np.asarray(y_vrai, dtype=float), np.asarray(y_estime, dtype=float)
-    ecart_relatif = np.abs(y_estime - y_vrai) / y_vrai
-    return {
-        "erreur_mediane_eur": float(np.median(np.abs(y_estime - y_vrai))),
-        "mape_pct": float(100 * ecart_relatif.mean()),
-        "a_10pct": float(100 * (ecart_relatif <= 0.10).mean()),
-        "a_20pct": float(100 * (ecart_relatif <= 0.20).mean()),
-    }
-
-
-def valider_temporel(modele, entrainement, n_plis=5):
-    """Validation croisée TEMPORELLE : chaque pli apprend sur le passé, teste sur la suite.
-
-    TimeSeriesSplit suppose les lignes triées par date (fait par construire_caracteristiques).
-    Renvoie un DataFrame : une ligne de métriques par pli.
+    Exemple : si 80 % des vrais prix sont entre 0.78 et 1.30 fois l'estimation,
+    la fourchette d'un bien estimé 200 000 € est [156 000 ; 260 000].
+    Calibrée sans le test, pour que le test puisse ensuite mesurer la vraie couverture.
     """
     X, y = entrainement[CARACTERISTIQUES], entrainement[CIBLE]
-    resultats = []
-    for pli, (i_app, i_val) in enumerate(TimeSeriesSplit(n_splits=n_plis).split(X), start=1):
-        modele.fit(X.iloc[i_app], y.iloc[i_app])
-        scores = metriques(y.iloc[i_val], modele.predict(X.iloc[i_val]))
-        dates = entrainement["date_mutation"].iloc[i_val]
-        resultats.append({"pli": pli, "validation": f"{dates.min():%Y-%m} → {dates.max():%Y-%m}", **scores})
-    return pd.DataFrame(resultats)
+    i_app, i_val = plis_temporels(X, n_plis)[-1]
+    modele.fit(X.iloc[i_app], y.iloc[i_app])
+    rapport = y.iloc[i_val].to_numpy() / modele.predict(X.iloc[i_val])
+    alpha = (1 - couverture) / 2
+    return {"couverture_visee": couverture,
+            "rapport_bas": float(np.quantile(rapport, alpha)),
+            "rapport_haut": float(np.quantile(rapport, 1 - alpha))}
 
 
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-8s %(name)s : %(message)s")
-    config = charger_config()
-    ventes = pd.read_parquet(config["chemins"]["traite"] / "ventes.parquet")
-    donnees = construire_caracteristiques(ventes, config)
-    entrainement, test = decouper_temporel(donnees, config["modele"]["debut_test"])
-    log.info("Entraînement : %d ventes (%s → %s) | test mis de côté : %d ventes (%s → %s)",
-             len(entrainement), f"{entrainement.date_mutation.min():%Y-%m-%d}",
-             f"{entrainement.date_mutation.max():%Y-%m-%d}", len(test),
-             f"{test.date_mutation.min():%Y-%m-%d}", f"{test.date_mutation.max():%Y-%m-%d}")
+# ---------------------------------------------------------------- évaluation finale
 
-    graine = config["modele"]["graine"]
-    modeles = {
-        "Référence naïve": ReferenceNaive(),
-        "Linéaire (prix)": modele_lineaire(log=False),
-        "Linéaire (log prix)": modele_lineaire(log=True),
-        "Boosting (prix)": modele_boosting(graine, log=False),
-        "Boosting (log prix)": modele_boosting(graine, log=True),
+def evaluer_sur_test(modele, test):
+    """Mesure un modèle DÉJÀ entraîné sur le test.
+
+    Renvoie (estimations, métriques globales, par département, par type de bien).
+    """
+    estime = pd.Series(modele.predict(test[CARACTERISTIQUES]), index=test.index)
+
+    def par_groupe(colonne):
+        return pd.DataFrame({
+            valeur: {"ventes": len(g), **metriques(g[CIBLE], estime[g.index])}
+            for valeur, g in test.groupby(colonne)
+        }).T
+
+    return estime, metriques(test[CIBLE], estime), par_groupe("code_departement"), par_groupe("type_local")
+
+
+# ---------------------------------------------------------------- sauvegarde
+
+def chemin_modele(config):
+    return config["chemins"]["modeles"] / f"{config['modele']['nom_fichier']}.joblib"
+
+
+def sauvegarder(modele, meta, config):
+    """Écrit le modèle (.joblib) et ses métadonnées (.json) dans le dossier des modèles."""
+    chemin = chemin_modele(config)
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(modele, chemin)
+    ecrire_metadonnees(meta, config)
+    return chemin
+
+
+def ecrire_metadonnees(meta, config):
+    with open(chemin_modele(config).with_suffix(".json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2, default=float)
+
+
+def charger_modele(config):
+    """Recharge le modèle et ses métadonnées (fichiers créés par nous : de confiance)."""
+    chemin = chemin_modele(config)
+    if not chemin.exists():
+        raise FileNotFoundError(f"modèle introuvable : {chemin} (lancez d'abord « entrainer »)")
+    with open(chemin.with_suffix(".json"), encoding="utf-8") as f:
+        return joblib.load(chemin), json.load(f)
+
+
+# ---------------------------------------------------------------- les deux étapes de la CLI
+
+def entrainer(config):
+    """Compare les approches en validation croisée, entraîne et sauvegarde le modèle retenu."""
+    graine, n_plis = config["modele"]["graine"], config["modele"]["n_plis"]
+    entrainement, _ = charger_donnees(config)   # le test n'est même pas regardé ici
+    log.info("Entraînement : %d ventes (%s → %s)", len(entrainement),
+             f"{entrainement.date_mutation.min():%Y-%m-%d}", f"{entrainement.date_mutation.max():%Y-%m-%d}")
+
+    tableau = comparer(candidats(graine), entrainement, n_plis)
+    rapports = config["chemins"]["rapports"]
+    rapports.mkdir(parents=True, exist_ok=True)
+    tableau.to_csv(rapports / "comparaison_cv.csv", index_label="modele")
+
+    fourchette = calibrer_fourchette(modele_retenu(graine), entrainement, n_plis,
+                                     config["estimation"]["couverture"])
+    modele = modele_retenu(graine).fit(entrainement[CARACTERISTIQUES], entrainement[CIBLE])
+
+    meta = {
+        "cree_le": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "modele": "HistGradientBoostingRegressor sur log(prix), dans un Pipeline",
+        "versions": {"python": platform.python_version(), "scikit-learn": sklearn.__version__,
+                     "pandas": pd.__version__, "numpy": np.__version__},
+        "graine": graine,
+        "periode_entrainement": {"debut": f"{entrainement.date_mutation.min():%Y-%m-%d}",
+                                 "fin": f"{entrainement.date_mutation.max():%Y-%m-%d}",
+                                 "ventes": len(entrainement)},
+        "caracteristiques": {"numeriques": NUMERIQUES, "categorielles": CATEGORIELLES},
+        "scores_validation_croisee": tableau.loc["Boosting (log prix)"].to_dict(),
+        "fourchette": fourchette,
     }
-    tableau = comparer(modeles, entrainement)
-    colonnes = ["erreur_mediane_eur_moy", "erreur_mediane_eur_ecart", "mape_pct_moy", "a_10pct_moy", "a_20pct_moy"]
-    print("\nComparaison — validation croisée temporelle (5 plis, moyenne sur les plis)")
-    print(tableau[colonnes].round(1).to_string())
-
-    # Évaluation finale : le choix est fait, le test sert maintenant pour la première fois.
-    print("\nÉvaluation finale sur le test (juil.-déc. 2025) — modèle entraîné sur tout l'entraînement")
-    finales = {
-        "Référence naïve": ReferenceNaive(),
-        "Linéaire (log prix)": modele_lineaire(log=True),
-        "Boosting (log prix) [RETENU]": modele_retenu(graine),
-    }
-    for nom, modele in finales.items():
-        globales, par_dep, par_type = evaluer_final(modele, entrainement, test)
-        print(f"  {nom:<30} erreur médiane {globales['erreur_mediane_eur']:>8,.0f} € | "
-              f"MAPE {globales['mape_pct']:4.1f} % | ±10 % : {globales['a_10pct']:4.1f} % | "
-              f"±20 % : {globales['a_20pct']:4.1f} %".replace(",", " "))
-    print("\nModèle retenu — erreurs par département")
-    print(par_dep.round(1).to_string())
-    print("\nModèle retenu — erreurs par type de bien")
-    print(par_type.round(1).to_string())
-
-    # Après la boucle, `modele` est le modèle retenu, entraîné sur tout l'entraînement.
-    meta = metadonnees(
-        entrainement, test, graine,
-        scores_cv=tableau.loc["Boosting (log prix)"].to_dict(),
-        scores_test={"global": globales, "par_departement": par_dep.to_dict("index"),
-                     "par_type": par_type.to_dict("index")},
-    )
     chemin = sauvegarder(modele, meta, config)
-    print(f"\nModèle sauvegardé : {chemin} (+ métadonnées .json)")
+    log.info("Modèle sauvegardé : %s", chemin)
+    return tableau
+
+
+def evaluer(config):
+    """Évaluation finale, UNE fois, sur le semestre de test. Complète les métadonnées."""
+    modele, meta = charger_modele(config)
+    entrainement, test = charger_donnees(config)
+    graine = config["modele"]["graine"]
+
+    estime, globales, par_dep, par_type = evaluer_sur_test(modele, test)
+
+    # Pour comparer honnêtement, les deux autres approches sont entraînées pareil et mesurées sur le test
+    lignes = {}
+    for nom, autre in [("Référence naïve", ReferenceNaive()), ("Linéaire (log prix)", modele_lineaire(log=True))]:
+        autre.fit(entrainement[CARACTERISTIQUES], entrainement[CIBLE])
+        lignes[nom] = metriques(test[CIBLE], autre.predict(test[CARACTERISTIQUES]))
+    lignes["Boosting (log prix) — retenu"] = globales
+    comparaison = pd.DataFrame(lignes).T
+
+    # Couverture réelle de la fourchette sur le test
+    f = meta["fourchette"]
+    rapport = test[CIBLE].to_numpy() / estime.to_numpy()
+    f["couverture_test"] = float(((rapport >= f["rapport_bas"]) & (rapport <= f["rapport_haut"])).mean())
+
+    meta["periode_test"] = {"debut": f"{test.date_mutation.min():%Y-%m-%d}",
+                            "fin": f"{test.date_mutation.max():%Y-%m-%d}", "ventes": len(test)}
+    meta["scores_test"] = {"global": globales, "par_departement": par_dep.to_dict("index"),
+                           "par_type": par_type.to_dict("index")}
+    meta["fourchette"] = f
+    ecrire_metadonnees(meta, config)
+
+    rapports = config["chemins"]["rapports"]
+    rapports.mkdir(parents=True, exist_ok=True)
+    comparaison.to_csv(rapports / "comparaison_test.csv", index_label="modele")
+    par_dep.to_csv(rapports / "erreurs_departement.csv", index_label="code_departement")
+    par_type.to_csv(rapports / "erreurs_type.csv", index_label="type_local")
+    # Les estimations du test servent au rapport (graphiques) : gardées dans data/, hors Git
+    sortie = test[["id_mutation", "date_mutation", "code_departement", "code_commune", "nom_commune",
+                   "type_local", "surface_reelle_bati", "longitude", "latitude", CIBLE]].copy()
+    sortie["estimation"] = estime.to_numpy()
+    sortie.to_parquet(config["chemins"]["traite"] / "estimations_test.parquet", index=False)
+
+    log.info("Test : erreur médiane %.0f €, MAPE %.1f %%, fourchette %.0f %% visés -> %.1f %% couverts",
+             globales["erreur_mediane_eur"], globales["mape_pct"],
+             100 * f["couverture_visee"], 100 * f["couverture_test"])
+    return comparaison

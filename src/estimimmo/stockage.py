@@ -1,14 +1,12 @@
 """Jalon 1 — Conversion des CSV DVF en Parquet partitionné par année et département.
 
-Lance : python -m estimimmo.stockage   (depuis la racine du projet)
+Lancé par : python -m estimimmo preparer
 """
 import logging
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.dataset as ds
-
-from estimimmo.config import charger_config
 
 log = logging.getLogger(__name__)
 
@@ -98,8 +96,3 @@ def lire_parquet(config, filtres=None):
     """
     partitionnement = ds.partitioning(PARTITIONS, flavor="hive")
     return pd.read_parquet(config["chemins"]["interim"], partitioning=partitionnement, filters=filtres)
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-8s %(name)s : %(message)s")
-    convertir_tout(charger_config())
