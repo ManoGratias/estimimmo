@@ -142,7 +142,8 @@ def en_markdown(rapport, seuils):
     lignes = [
         "# Rapport de nettoyage",
         "",
-        "Unité : la vente (`id_mutation`). Pourcentage restant par rapport aux données brutes.",
+        "Lignes du fichier et ventes (`id_mutation`) : avant R2, une vente occupe plusieurs lignes ; "
+        "après R2, une ligne = une vente. Pourcentages par rapport aux données brutes.",
         "",
         "| Règle | Lignes retirées | Lignes restantes | % lignes | Ventes retirées | Ventes restantes | % ventes |",
         "|---|---|---|---|---|---|---|",
