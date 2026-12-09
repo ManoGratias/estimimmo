@@ -2,10 +2,15 @@
 
 Lance : python -m estimimmo.modele   (depuis la racine du projet)
 """
+import json
 import logging
+import platform
+from datetime import datetime, timezone
 
+import joblib
 import numpy as np
 import pandas as pd
+import sklearn
 from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
 from sklearn.ensemble import HistGradientBoostingRegressor
@@ -112,6 +117,45 @@ def evaluer_final(modele, entrainement, test):
     return globales, par_groupe("code_departement"), par_groupe("type_local")
 
 
+# ---------------------------------------------------------------- sauvegarde
+
+def metadonnees(entrainement, test, graine, scores_cv, scores_test):
+    """Tout ce qu'il faut savoir pour réutiliser (ou contester) le modèle plus tard."""
+    return {
+        "cree_le": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "modele": "HistGradientBoostingRegressor sur log(prix), dans un Pipeline",
+        "versions": {"python": platform.python_version(), "scikit-learn": sklearn.__version__,
+                     "pandas": pd.__version__, "numpy": np.__version__},
+        "graine": graine,
+        "periode_entrainement": {"debut": f"{entrainement.date_mutation.min():%Y-%m-%d}",
+                                 "fin": f"{entrainement.date_mutation.max():%Y-%m-%d}",
+                                 "ventes": len(entrainement)},
+        "periode_test": {"debut": f"{test.date_mutation.min():%Y-%m-%d}",
+                         "fin": f"{test.date_mutation.max():%Y-%m-%d}", "ventes": len(test)},
+        "caracteristiques": {"numeriques": NUMERIQUES, "categorielles": CATEGORIELLES},
+        "scores_validation_croisee": scores_cv,
+        "scores_test": scores_test,
+    }
+
+
+def sauvegarder(modele, meta, config):
+    """Écrit le modèle (.joblib) et ses métadonnées (.json) dans le dossier des modèles."""
+    dossier = config["chemins"]["modeles"]
+    dossier.mkdir(parents=True, exist_ok=True)
+    chemin = dossier / f"{config['modele']['nom_fichier']}.joblib"
+    joblib.dump(modele, chemin)
+    with open(chemin.with_suffix(".json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2, default=float)
+    return chemin
+
+
+def charger_modele(config):
+    """Recharge le modèle et ses métadonnées (fichiers créés par nous : de confiance)."""
+    chemin = config["chemins"]["modeles"] / f"{config['modele']['nom_fichier']}.joblib"
+    with open(chemin.with_suffix(".json"), encoding="utf-8") as f:
+        return joblib.load(chemin), json.load(f)
+
+
 def resumer(scores):
     """Moyenne et écart-type des métriques sur les plis."""
     valeurs = scores.drop(columns=["pli", "validation"])
@@ -197,3 +241,13 @@ if __name__ == "__main__":
     print(par_dep.round(1).to_string())
     print("\nModèle retenu — erreurs par type de bien")
     print(par_type.round(1).to_string())
+
+    # Après la boucle, `modele` est le modèle retenu, entraîné sur tout l'entraînement.
+    meta = metadonnees(
+        entrainement, test, graine,
+        scores_cv=tableau.loc["Boosting (log prix)"].to_dict(),
+        scores_test={"global": globales, "par_departement": par_dep.to_dict("index"),
+                     "par_type": par_type.to_dict("index")},
+    )
+    chemin = sauvegarder(modele, meta, config)
+    print(f"\nModèle sauvegardé : {chemin} (+ métadonnées .json)")

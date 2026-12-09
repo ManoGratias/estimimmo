@@ -33,3 +33,4 @@ min_ventes_commune = 5       # en dessous, on prend la médiane du département
 [modele]
 graine     = 42
 debut_test = "2025-07-01"   # test final = le semestre le plus récent (juil.-déc. 2025)
+nom_fichier = "modele_prix" # models/modele_prix.joblib + models/modele_prix.json
