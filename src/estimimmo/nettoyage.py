@@ -163,6 +163,7 @@ def executer(config):
     chemin_rapport = config["chemins"]["rapports"] / "nettoyage.md"
     chemin_rapport.parent.mkdir(parents=True, exist_ok=True)
     chemin_rapport.write_text(texte, encoding="utf-8")
+    rapport.to_csv(chemin_rapport.with_suffix(".csv"), index=False)   # pour le graphique du rapport
     print(texte)
     log.info("%d ventes propres écrites dans %s", len(ventes), sortie)
     return ventes
